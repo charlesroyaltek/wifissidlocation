@@ -2,6 +2,7 @@
 logs/
 wifi_log_*
 sample_log*
+*.sqlite
 
 # 簽章檔與金鑰
 *.keystore

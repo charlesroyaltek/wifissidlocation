@@ -59,6 +59,34 @@ python3 tools/to_beacondb.py --out logs/beacondb logs/wifi_log_*.txt
 
 依照 beaconDB 的原始碼（2026-11-29 的版本），一個基地台必須在至少兩個不同的位置被記錄過，而且一次查詢至少要有兩個這樣的基地台，beaconDB 才會回傳位置。因此，只在單一座標收集的資料無法用來查詢位置。
 
+## 建立自己的位置資料庫（試驗中）
+
+`tools/locdb.py` 可以用紀錄檔建立一個只留在本機的位置資料庫，再用它查詢使用者在哪個房間，或在戶外的大略位置。這個功能還在試驗，多個房間的辨識正確率還沒有實測過。
+
+1. 請在每個房間錄一個檔案，時間約 2 分鐘，並在房間裡慢慢走動。手機仍然必須開啟定位服務，但室內房間不使用 GPS 位置。
+2. 請建立 `logs/labels.csv`，說明每個檔案是在哪個房間錄的：
+
+   ```
+   file,place,floor
+   wifi_log_20260101_090000.txt,A 會議室,2F
+   wifi_log_20260101_090300.txt,展覽室,1F
+   ```
+
+3. 請隔 3 小時以上，在每個房間再錄一次。程式需要兩次的資料，才能找出不固定的基地台。
+4. 請另外再錄一次，當作測試資料。程式會拒絕使用已經放進資料庫的檔案來測試。
+
+```bash
+python3 tools/locdb.py build --db logs/site.sqlite --labels logs/labels.csv 第一次和第二次的紀錄檔
+python3 tools/locdb.py evaluate --db logs/site.sqlite --labels logs/test_labels.csv 測試用的紀錄檔
+python3 tools/locdb.py query --db logs/site.sqlite --log 任意一個紀錄檔
+```
+
+沒有列在 `labels.csv` 裡的紀錄檔會當成戶外資料，並使用 GPS 位置。
+
+辦公室裡常有同事開啟手機熱點，程式用三種方式降低熱點的影響：程式會排除名稱像手機熱點的基地台；程式會排除在重複收集時沒有持續出現的基地台；查詢時，程式會忽略資料庫裡從來沒有出現過的基地台。如果熱點長期放在同一個位置並使用固定的 MAC 位址，程式會把它當成固定的基地台。
+
+資料庫含有真實的基地台 MAC 位址，所以 `.gitignore` 已經排除 `*.sqlite`。`labels.csv` 可能包含公司內部的房間名稱，請放在 `logs/` 目錄裡，不要提交。
+
 ## 編譯方式
 
 編譯環境需要 Android SDK（包含 build-tools 和至少一個 platform）、JDK 11 以上的版本，以及 Python 3。這個專案不使用 Gradle。

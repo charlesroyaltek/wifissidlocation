@@ -15,7 +15,7 @@ HOTSPOT = re.compile(r'iphone|ipad|android|galaxy|pixel|redmi|xiaomi|oppo|vivo|r
 
 
 def load(path):
-    rows = [json.loads(line) for line in open(path, encoding='utf-8')]
+    with open(path, encoding='utf-8') as f: rows = [json.loads(line) for line in f]
     start = next(r for r in rows if r['type'] == 'start')
     locs = sorted((r for r in rows if r['type'] == 'loc'), key=lambda r: r['t'])
     return start, locs, [r for r in rows if r['type'] == 'scan']
