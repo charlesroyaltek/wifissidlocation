@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 白色地圖圖釘，裡面是 Wi-Fi 訊號。圖形都在自適應圖示中央直徑 66dp 的安全範圍內 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+  <path android:fillColor="#FFFFFF" android:pathData="M54,80C54,80 72,61 72,47A18,18 0 1,0 36,47C36,61 54,80 54,80Z"/>
+  <path android:strokeColor="#1565C0" android:strokeWidth="3.8" android:strokeLineCap="round" android:pathData="M48.34,49.34A8,8 0 0,1 59.66,49.34"/>
+  <path android:strokeColor="#1565C0" android:strokeWidth="3.8" android:strokeLineCap="round" android:pathData="M43.75,44.75A14.5,14.5 0 0,1 64.25,44.75"/>
+  <path android:fillColor="#FF7043" android:pathData="M51,55A3,3 0 1,0 57,55A3,3 0 1,0 51,55Z"/>
+</vector>

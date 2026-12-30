@@ -1,0 +1,32 @@
+# 現場紀錄：內含真實的 GPS 座標、基地台 MAC 位址和 SSID，不可以提交
+logs/
+wifi_log_*
+sample_log*
+
+# 簽章檔與金鑰
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+.env
+.env.*
+local.properties
+
+# 編譯產物
+out/
+*.apk
+*.aab
+*.idsig
+*.dex
+*.class
+
+# 本機備份與編輯器設定
+backup/
+backup_*/
+.idea/
+.vscode/
+.claude/
+*.iml
+.DS_Store
+__pycache__/
