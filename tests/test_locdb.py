@@ -14,8 +14,8 @@ def scan(x, y, t, rnd, prefix=''):
     return {'type': 'scan', 't': t, 'aps': aps}
 
 
-def write(d, name, points, seed, gps=False, prefix='', hours=0, extra=()):
-    rnd = random.Random(seed); rows = [{'type': 'start', 'unix_ms': 1700000000000 + hours * 3600000, 't': 0}]
+def write(d, name, points, seed, gps=False, prefix='', hours=0, extra=(), place=''):
+    rnd = random.Random(seed); rows = [{'type': 'start', 'unix_ms': 1700000000000 + hours * 3600000, 'place': place, 't': 0}]
     for i, (x, y) in enumerate(points):
         t = 3000 * (i + 1)
         if gps: rows.append({'type': 'loc', 't': t - 500, 'lat': y / 110574, 'lng': x / 111320, 'acc': 4.0, 'mock': False})
@@ -50,6 +50,11 @@ class LocdbTest(unittest.TestCase):
         logs = [write(self.d, 'm.txt', [(10, 10)] * 5, 31, extra=[hot]), write(self.d, 'n.txt', [(10, 10)] * 5, 32, hours=5)]
         _, once = locdb.build(db, {'m.txt': ('A', ''), 'n.txt': ('A', '')}, logs)
         known = locdb.Locator(db).known; self.assertEqual(once, []); self.assertNotIn(hot, known); self.assertGreater(len(known), 10)
+
+    def test_place_name_inside_the_log(self):
+        db = os.path.join(self.d, 'z.sqlite'); loc_ok = write(self.d, 'q.txt', [(10, 10)] * 5, 42, place='2F A')
+        locdb.build(db, {}, [write(self.d, 'p.txt', [(10, 10)] * 8, 41, place='2F A')])
+        table, _ = locdb.evaluate(locdb.Locator(db), {}, [loc_ok]); self.assertEqual(table['2F A']['2F A'], 5)
 
     def test_unknown(self):
         self.assertEqual(self.loc.locate({})['type'], 'unknown')

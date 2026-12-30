@@ -6,8 +6,9 @@
         nmcli -t -f BSSID,FREQ,SIGNAL,SSID dev wifi list --rescan no | python3 tools/locdb.py query --db site.sqlite --nmcli -
   測試：python3 tools/locdb.py evaluate --db site.sqlite --labels labels.csv 紀錄檔 [...]
 
-labels.csv 的欄位是 file,place,floor，每一行說明一個紀錄檔是在哪個地點錄的。
-有列在 labels.csv 裡的紀錄檔會當成室內房間，不使用 GPS；沒有列出的紀錄檔會當成戶外資料，用 GPS 標示位置。
+1.2 版以上的「Wi-Fi 收點」會把地點名稱寫進紀錄檔，所以通常不需要 labels.csv。
+沒有地點名稱的紀錄檔可以用 labels.csv 補上；欄位是 file,place,floor，內容會優先於紀錄檔裡的名稱。
+有地點名稱的紀錄檔會當成室內房間，不使用 GPS；沒有地點名稱的紀錄檔會當成戶外資料，用 GPS 標示位置。
 程式只使用 Python 標準函式庫，也不會連上網路。資料庫含有真實的基地台 MAC 位址，請不要提交到 git。"""
 import argparse, collections, csv, json, math, os, re, sqlite3, statistics, sys
 from to_beacondb import dist, load, reject
@@ -40,6 +41,11 @@ def read_labels(path):
         return {r['file'].strip(): (r['place'].strip(), (r.get('floor') or '').strip()) for r in csv.DictReader(f)}
 
 
+def label_of(name, start, labels):
+    place = start.get('place', '').strip()
+    return labels.get(name) or ((place, '') if place else None)
+
+
 def nearest_fix(locs, s, max_acc=25):
     t = statistics.median(a['t'] for a in s['aps'])
     good = [l for l in locs if not l['mock'] and l.get('acc', 1e9) <= max_acc and abs(l['t'] - t) <= 2000]
@@ -52,17 +58,17 @@ def build(db_path, labels, logs):
     if missing: sys.exit(f'labels.csv 列出的檔案沒有提供：{sorted(missing)}')
     db = sqlite3.connect(db_path); db.executescript(SCHEMA); count = collections.Counter()
     for f in logs:
-        name = os.path.basename(f); start, locs, scans = load(f); place = None
+        name = os.path.basename(f); start, locs, scans = load(f); place = None; label = label_of(name, start, labels)
         db.execute('insert into source values(?)', (name,))
-        if name in labels:
-            db.execute('insert or ignore into place(name, floor) values(?,?)', labels[name])
-            place = db.execute('select id from place where name=? and floor=?', labels[name]).fetchone()[0]
+        if label:
+            db.execute('insert or ignore into place(name, floor) values(?,?)', label)
+            place = db.execute('select id from place where name=? and floor=?', label).fetchone()[0]
         for s in scans:
             aps = usable(s['aps']); fix = None if place else nearest_fix(locs, s)
             if len(aps) < MIN_COMMON or not (place or fix): count['略過'] += 1; continue
             i = db.execute('insert into scan(source, place, lat, lng, time) values(?,?,?,?,?)', (name, place, fix and fix['lat'], fix and fix['lng'], start['unix_ms'] + s['t'] - start['t'])).lastrowid
             db.executemany('insert into ap values(?,?,?)', [(i, m, d) for m, d in aps.items()])
-            count[' '.join(labels[name]).strip() if place else '戶外'] += 1
+            count[' '.join(label).strip() if place else '戶外'] += 1
     once = mark_unstable(db); db.commit(); db.close(); return count, once
 
 
@@ -128,11 +134,11 @@ def evaluate(loc, labels, logs):
     if used: sys.exit(f'這些檔案已經用來建立資料庫，不能再拿來測試：{sorted(used)}')
     table, errors = collections.defaultdict(collections.Counter), []
     for f in logs:
-        name = os.path.basename(f); _, locs, scans = load(f)
+        name = os.path.basename(f); start, locs, scans = load(f); truth = label_of(name, start, labels)
         for s in scans:
             r = loc.locate(usable(s['aps'])); label = {'room': ' '.join((r.get('place', ''), r.get('floor', ''))).strip(), 'ambiguous': '（不確定）', 'outdoor': '（戶外）', 'unknown': '（不知道）'}[r['type']]
-            table[' '.join(labels[name]).strip() if name in labels else '（戶外）'][label] += 1
-            fix = nearest_fix(locs, s) if name not in labels and r['type'] == 'outdoor' else None
+            table[' '.join(truth).strip() if truth else '（戶外）'][label] += 1
+            fix = nearest_fix(locs, s) if not truth and r['type'] == 'outdoor' else None
             if fix: errors.append(dist(fix, r))
     return table, sorted(errors)
 
