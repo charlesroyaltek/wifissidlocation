@@ -45,6 +45,20 @@
 
 分析程式請先依照 `t` 排序，因為 GPS 定位寫入檔案的時間可能比定位本身晚，相鄰兩行的時間偶爾會前後顛倒。
 
+## 轉換成 beaconDB 格式
+
+`tools/to_beacondb.py` 可以把紀錄檔轉換成 [beaconDB](https://beacondb.net/) 接受的 geosubmit v2 格式。這個程式只在本機讀寫檔案，不會上傳任何資料。
+
+```bash
+python3 tools/to_beacondb.py --out logs/beacondb logs/wifi_log_*.txt
+```
+
+程式會刪除隱藏網路、SSID 含有 `_nomap` 或 `_optout` 的基地台，以及 SSID 看起來像手機熱點的基地台。程式預設也會刪除路線起點和終點附近 50 公尺以內的掃描；使用者可以用 `--trim` 改變這個距離，設為 0 就不刪除。
+
+使用者如果要自行上傳轉換後的檔案，請先確認內容。檔案包含 SSID、精確的 GPS 座標和時間，而 beaconDB 會公開整理後的基地台位置。
+
+依照 beaconDB 的原始碼（2026-11-29 的版本），一個基地台必須在至少兩個不同的位置被記錄過，而且一次查詢至少要有兩個這樣的基地台，beaconDB 才會回傳位置。因此，只在單一座標收集的資料無法用來查詢位置。
+
 ## 編譯方式
 
 編譯環境需要 Android SDK（包含 build-tools 和至少一個 platform）、JDK 11 以上的版本，以及 Python 3。這個專案不使用 Gradle。
