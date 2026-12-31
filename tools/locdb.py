@@ -2,7 +2,7 @@
 """用「Wi-Fi 收點」的紀錄檔建立自己的 Wi-Fi 位置資料庫，並用它查詢房間或大略位置。
 
   建立：python3 tools/locdb.py build --db site.sqlite --labels labels.csv 紀錄檔 [...]
-  查詢：python3 tools/locdb.py query --db site.sqlite --log 紀錄檔        （使用檔案裡最後一次掃描）
+  查詢：python3 tools/locdb.py query --db site.sqlite --log 紀錄檔        （合併檔案裡最後 30 秒的掃描）
         nmcli -t -f BSSID,FREQ,SIGNAL,SSID dev wifi list --rescan no | python3 tools/locdb.py query --db site.sqlite --nmcli -
   測試：python3 tools/locdb.py evaluate --db site.sqlite --labels labels.csv 紀錄檔 [...]
 
@@ -19,6 +19,9 @@ CAP = 15             # 單一基地台最多算多少差異（dB）。手機單�
 MIN_COMMON = 3       # 至少要有幾個共同的基地台才比較
 MAX_DIFF = 10.5      # 訊號差異（dB）超過這個值，就不採用。目前只依照一個室內位置的資料訂定，收集多個房間後要重新檢查
 STABLE_MS = 3 * 3600 * 1000     # 同一個地點前後至少隔這麼久都收得到，才算固定的基地台
+WINDOW_MS = 30 * 1000            # 判斷室內房間時，合併最近這段時間內的掃描，降低單次掃描漏掉基地台和訊號跳動的影響
+MIN_SCANS = 8        # 合併的掃描至少要有幾次；次數不夠時，改用單次掃描比對
+MERGED_MAX_DIFF = 8.5           # 合併之後的差異（dB）超過這個值，就不採用。依照 2026-12-30 的 7 個室內地點訂定
 MIN_SHARE = 0.6      # 同一個房間的權重要占多少，才回答是那個房間
 
 SCHEMA = '''
@@ -33,6 +36,31 @@ create index ap_scan on ap(scan);'''
 def usable(aps):
     """隱藏網路的 MAC 位址仍然可以比對，所以保留；擁有者拒絕收錄的基地台和疑似手機熱點則不使用"""
     return {a['mac'].lower(): a['dbm'] for a in aps if reject(a['ssid']) in (None, '隱藏網路')}
+
+
+def merge(scans):
+    """把多次掃描合併成一次：每個基地台取訊號中位數，並去掉一半以上掃描都收不到的基地台"""
+    seen = collections.defaultdict(list)
+    for q in scans:
+        for m, d in q.items(): seen[m].append(d)
+    return {m: statistics.median(v) for m, v in seen.items() if 2 * len(v) >= len(scans)}
+
+
+def difference(q, aps):
+    u = q.keys() | aps.keys()
+    return math.sqrt(sum(min(CAP, abs(q.get(m, MISSING) - aps.get(m, MISSING))) ** 2 for m in u) / len(u))
+
+
+def recent(scans, i):
+    """第 i 次掃描，以及它之前 WINDOW_MS 以內的掃描"""
+    return [s for s in scans[:i + 1] if scans[i]['t'] - s['t'] < WINDOW_MS]
+
+
+def blocks(scans):
+    """把一個房間的掃描切成不重複的 30 秒片段。結尾不足 MIN_SCANS 次的片段不使用；如果全部片段都不足，就全部保留"""
+    out = collections.defaultdict(list)
+    for s in scans: out[(s['t'] - scans[0]['t']) // WINDOW_MS].append(s)
+    return [b for b in out.values() if len(b) >= MIN_SCANS] or list(out.values())
 
 
 def read_labels(path):
@@ -91,25 +119,47 @@ class Locator:
         self.known = {m for a in aps.values() for m in a}
         self.scans = [(aps[i], (n, fl) if n is not None else None, lat, lng) for i, n, fl, lat, lng in
                       db.execute('select s.id, p.name, p.floor, s.lat, s.lng from scan s left join place p on p.id = s.place')]
+        self.merged = []; by_source = collections.defaultdict(list)
+        for i, src, n, fl, t in db.execute('select s.id, s.source, p.name, p.floor, s.time from scan s join place p on p.id = s.place order by s.source, s.time'): by_source[src, n, fl].append((t, aps[i]))
+        for (_, n, fl), rows in by_source.items():
+            t = rows[0][0]
+            while t <= rows[-1][0]:         # 每段 30 秒，前後兩段重疊一半
+                part = [a for x, a in rows if t <= x < t + WINDOW_MS]
+                if len(part) >= 3: self.merged.append((merge(part), (n, fl)))
+                t += WINDOW_MS // 2
         db.close()
 
-    def locate(self, q):
+    def locate_recent(self, scans):
+        """scans 是最近一段時間的掃描，每個元素都是 {mac: dbm}，最新的放在最後。
+        掃描次數足夠時，先用合併後的結果判斷房間；不像任何房間時，再用最新一次掃描估計戶外位置，因為走路時不適合合併"""
+        if len(scans) < MIN_SCANS: return {**self.locate(scans[-1] if scans else {}), 'scans': 1}
+        full = merge(scans); q = {m: d for m, d in full.items() if m in self.known}
+        near = sorted(((difference(q, a), p, None, None) for a, p in self.merged if len(q.keys() & a.keys()) >= MIN_COMMON), key=lambda n: n[0])[:K]
+        base = {'diff_db': near and round(near[0][0], 1) or None, 'known_ratio': round(len(q) / len(full), 2) if full else 0, 'scans': len(scans)}
+        near = [n for n in near if n[0] <= MERGED_MAX_DIFF]
+        if near: return self.vote(near, base)
+        out = self.locate(scans[-1], outdoor_only=True)
+        return {**out, 'scans': 1} if out['type'] == 'outdoor' else {'type': 'unknown', **base}
+
+    def locate(self, q, outdoor_only=False):
         """q 是 {mac: dbm}。回傳 type 為 room、ambiguous、outdoor 或 unknown 的結果。
         spread_m 只表示參考點有多分散，不是定位誤差。known_ratio 是資料庫認得的基地台比例，
         比例很低時，使用者可能在沒有收集過的地方"""
         total_aps = len(q); q = {m: d for m, d in q.items() if m in self.known}      # 資料庫沒有的基地台（例如新開的手機熱點）不算差異
         known = round(len(q) / total_aps, 2) if total_aps else 0; near = []
         for aps, place, lat, lng in self.scans:
-            if len(q.keys() & aps.keys()) < MIN_COMMON: continue
-            u = q.keys() | aps.keys()
-            near.append((math.sqrt(sum(min(CAP, abs(q.get(m, MISSING) - aps.get(m, MISSING))) ** 2 for m in u) / len(u)), place, lat, lng))
+            if outdoor_only and place or len(q.keys() & aps.keys()) < MIN_COMMON: continue
+            near.append((difference(q, aps), place, lat, lng))
         near = sorted(near, key=lambda n: n[0])[:K]
         best = near[0][0] if near else None
         near = [n for n in near if n[0] <= MAX_DIFF]
         if not near: return {'type': 'unknown', 'diff_db': best and round(best, 1), 'known_ratio': known}
+        return self.vote(near, {'diff_db': round(best, 1), 'known_ratio': known})
+
+    def vote(self, near, base):
         share = collections.Counter()
         for d, place, _, _ in near: share[place] += 1 / (d + 0.5)
-        total = sum(share.values()); top, w = share.most_common(1)[0]; base = {'diff_db': round(best, 1), 'known_ratio': known}
+        total = sum(share.values()); top, w = share.most_common(1)[0]
         indoor = 1 - share[None] / total
         if top is not None and w / total >= MIN_SHARE:
             return {'type': 'room', 'place': top[0], 'floor': top[1], 'confidence': round(w / total, 2), **base}
@@ -135,8 +185,10 @@ def evaluate(loc, labels, logs):
     table, errors = collections.defaultdict(collections.Counter), []
     for f in logs:
         name = os.path.basename(f); start, locs, scans = load(f); truth = label_of(name, start, labels)
-        for s in scans:
-            r = loc.locate(usable(s['aps'])); label = {'room': ' '.join((r.get('place', ''), r.get('floor', ''))).strip(), 'ambiguous': '（不確定）', 'outdoor': '（戶外）', 'unknown': '（不知道）'}[r['type']]
+        for used_scans in [recent(scans, i) for i in range(len(scans))] if not truth else blocks(scans):
+            s = used_scans[-1]
+            r = loc.locate_recent([usable(x['aps']) for x in used_scans]); name_of = lambda p: ' '.join((p['place'], p['floor'])).strip()
+            label = {'room': lambda: name_of(r), 'ambiguous': lambda: '（不確定：' + '／'.join(sorted(map(name_of, r['candidates']))) + '）', 'outdoor': lambda: '（戶外）', 'unknown': lambda: '（不知道）'}[r['type']]()
             table[' '.join(truth).strip() if truth else '（戶外）'][label] += 1
             fix = nearest_fix(locs, s) if not truth and r['type'] == 'outdoor' else None
             if fix: errors.append(dist(fix, r))
@@ -157,13 +209,13 @@ def main():
         if o.log:
             scans = load(o.log)[2]
             if not scans: sys.exit('這個紀錄檔裡沒有 Wi-Fi 掃描')
-            aps = scans[-1]['aps']
-        else: aps = parse_nmcli(sys.stdin.read() if o.nmcli == '-' else open(o.nmcli, encoding='utf-8').read())
-        print(json.dumps(Locator(o.db).locate(usable(aps)), ensure_ascii=False))
+            aps = [s['aps'] for s in recent(scans, len(scans) - 1)]
+        else: aps = [parse_nmcli(sys.stdin.read() if o.nmcli == '-' else open(o.nmcli, encoding='utf-8').read())]
+        print(json.dumps(Locator(o.db).locate_recent([usable(a) for a in aps]), ensure_ascii=False))
     else:
         table, errors = evaluate(Locator(o.db), read_labels(o.labels), o.logs)
         for truth, c in table.items():
-            n = sum(c.values()); print(f'{truth}：{n} 次掃描，正確 {c[truth]}（{100 * c[truth] / n:.0f}%）；回答 {dict(c.most_common())}')
+            n = sum(c.values()); print(f'{truth}：判斷 {n} 次，正確 {c[truth]}（{100 * c[truth] / n:.0f}%）；回答 {dict(c.most_common())}')
         if errors: print(f'戶外距離誤差：中位數 {statistics.median(errors):.0f} 公尺，90% 在 {errors[int(.9 * (len(errors) - 1))]:.0f} 公尺內，共 {len(errors)} 次')
 
 

@@ -37,13 +37,13 @@ class LocdbTest(unittest.TestCase):
     def test_rooms_and_outdoor(self):
         t = [write(self.d, 'a2.txt', [(11, 9)] * 10, 11), write(self.d, 'b2.txt', [(44, 41)] * 10, 12), write(self.d, 'walk2.txt', [(71 + i * 4, 5) for i in range(12)], 13, gps=True)]
         table, err = locdb.evaluate(self.loc, {'a2.txt': ('會議室 A', '2F'), 'b2.txt': ('會議室 B', '2F')}, t)
-        self.assertGreaterEqual(table['會議室 A 2F']['會議室 A 2F'], 9); self.assertGreaterEqual(table['會議室 B 2F']['會議室 B 2F'], 9)
+        self.assertEqual(dict(table['會議室 A 2F']), {'會議室 A 2F': 1}); self.assertEqual(dict(table['會議室 B 2F']), {'會議室 B 2F': 1})     # 10 次掃描合併成一次判斷
         self.assertGreaterEqual(table['（戶外）']['（戶外）'], 11); self.assertLess(err[len(err) // 2], 10)
 
     def test_new_hotspots_do_not_change_the_answer(self):
         hot = [f'06:00:00:00:01:{i:02x}' for i in range(15)]
         table, _ = locdb.evaluate(self.loc, {'a3.txt': ('會議室 A', '2F')}, [write(self.d, 'a3.txt', [(10, 11)] * 10, 21, extra=hot)])
-        self.assertGreaterEqual(table['會議室 A 2F']['會議室 A 2F'], 9)
+        self.assertEqual(dict(table['會議室 A 2F']), {'會議室 A 2F': 1})
 
     def test_hotspot_seen_in_one_session_is_dropped(self):
         hot = '06:00:00:00:02:01'; db = os.path.join(self.d, 'y.sqlite')
@@ -54,7 +54,23 @@ class LocdbTest(unittest.TestCase):
     def test_place_name_inside_the_log(self):
         db = os.path.join(self.d, 'z.sqlite'); loc_ok = write(self.d, 'q.txt', [(10, 10)] * 5, 42, place='2F A')
         locdb.build(db, {}, [write(self.d, 'p.txt', [(10, 10)] * 8, 41, place='2F A')])
-        table, _ = locdb.evaluate(locdb.Locator(db), {}, [loc_ok]); self.assertEqual(table['2F A']['2F A'], 5)
+        table, _ = locdb.evaluate(locdb.Locator(db), {}, [loc_ok]); self.assertEqual(dict(table['2F A']), {'2F A': 1})
+
+    def test_merge_ignores_dropouts_and_brief_aps(self):
+        scans = [{'a': -50, 'b': -60}, {'a': -54}, {'a': -52, 'b': -62}, {'a': -90, 'b': -61, 'c': -40}]
+        self.assertEqual(locdb.merge(scans), {'a': -53, 'b': -61})
+
+    def test_merged_scans_reject_a_place_that_was_never_recorded(self):
+        rnd = random.Random(7); far = [locdb.usable(scan(100, 58, 3000 * i + 3000, rnd)['aps']) for i in range(10)]; here = [locdb.usable(scan(10, 10, 3000 * i + 3000, rnd)['aps']) for i in range(10)]
+        self.assertIn(self.loc.locate_recent(far)['type'], ('unknown', 'outdoor'))     # 不可以說成任何一個房間
+        r = self.loc.locate_recent(here); self.assertEqual((r['type'], r['place'], r['scans']), ('room', '會議室 A', 10))
+        self.assertEqual(self.loc.locate_recent(here[:1])['scans'], 1); self.assertEqual(self.loc.locate_recent([])['type'], 'unknown')
+
+    def test_two_places_with_the_same_signals_are_ambiguous(self):
+        db = os.path.join(self.d, 'w.sqlite'); logs = [write(self.d, f'{n}.txt', [(10, 10)] * 40, i, place=n) for i, n in ((51, '會議室 C'), (52, '會議室 D'))]
+        locdb.build(db, {}, logs); rnd = random.Random(53)
+        r = locdb.Locator(db).locate_recent([locdb.usable(scan(10, 10, 3000 * i, rnd)['aps']) for i in range(10)])
+        self.assertIn(r['type'], ('ambiguous', 'room')); self.assertLess(r.get('confidence', 0), 0.9)
 
     def test_unknown(self):
         self.assertEqual(self.loc.locate({})['type'], 'unknown')
